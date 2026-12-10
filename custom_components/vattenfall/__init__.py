@@ -12,7 +12,7 @@ from homeassistant.core import HomeAssistant, ServiceCall
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import config_validation as cv
 
-from .api import VattenfallApiClient
+from .api import VattenfallApiClient, create_api_client
 from .const import (
     ACCOUNT_TYPE_MIN_ENERGI,
     CONF_ACCOUNT_TYPE,
@@ -26,9 +26,8 @@ from .const import (
     SERVICE_BACKFILL,
 )
 from .coordinator import VattenfallDataUpdateCoordinator
-from .min_energi_api import create_api_client
 
-PLATFORMS: list[Platform] = [Platform.SENSOR]
+PLATFORMS: list[Platform] = [Platform.SENSOR, Platform.BUTTON]
 _LOGGER = logging.getLogger(__name__)
 
 BACKFILL_SERVICE_SCHEMA = vol.Schema(
@@ -67,7 +66,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         )
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    entry.async_on_unload(entry.add_update_listener(_async_options_updated))
     return True
+
+
+async def _async_options_updated(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Reload the entry so a changed electricity price is written to the statistics."""
+    await hass.config_entries.async_reload(entry.entry_id)
 
 
 async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
@@ -102,6 +107,13 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             hass.services.async_remove(DOMAIN, SERVICE_BACKFILL)
 
     return unload_ok
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Delete the locally stored meter reading history of a removed entry."""
+    from homeassistant.helpers.storage import Store  # noqa: PLC0415
+
+    await Store(hass, 1, f"{DOMAIN}.meter_readings.{entry.entry_id}").async_remove()
 
 
 async def _async_handle_backfill_service(hass: HomeAssistant, call: ServiceCall) -> None:
