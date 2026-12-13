@@ -602,6 +602,10 @@ class VattenfallDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if end_date >= date.today():
             raise ValueError("end_date must be before today; cannot backfill future data")
 
+        supports_temperature = getattr(self.client, "supports_temperature", True)
+        if mode == "temperature" and not supports_temperature:
+            return
+
         chunks = _date_range_chunks(start_date, end_date)
 
         daily_points: list[ConsumptionPoint] = []
@@ -610,21 +614,30 @@ class VattenfallDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
         if mode in ("daily", "all"):
             for chunk_start, chunk_end in chunks:
-                chunk = await self.client.async_get_daily_consumption(
-                    chunk_start, chunk_end, allow_stub=False
-                )
+                try:
+                    chunk = await self.client.async_get_daily_consumption(
+                        chunk_start, chunk_end, allow_stub=False
+                    )
+                except VattenfallNoLoadProfileError as err:
+                    # A contract may have a load profile for only part of the range.
+                    _LOGGER.debug("Skipping daily backfill chunk: %s", err)
+                    continue
                 daily_points.extend(chunk)
                 _LOGGER.debug("Fetched daily chunk %s–%s (%d points)", chunk_start, chunk_end, len(chunk))
 
         if mode in ("hourly", "all"):
             for chunk_start, chunk_end in chunks:
-                chunk = await self.client.async_get_hourly_consumption(
-                    chunk_start, chunk_end, include_load=True, allow_stub=False
-                )
+                try:
+                    chunk = await self.client.async_get_hourly_consumption(
+                        chunk_start, chunk_end, include_load=True, allow_stub=False
+                    )
+                except VattenfallNoLoadProfileError as err:
+                    _LOGGER.debug("Skipping hourly backfill chunk: %s", err)
+                    continue
                 hourly_points.extend(chunk)
                 _LOGGER.debug("Fetched hourly chunk %s–%s (%d points)", chunk_start, chunk_end, len(chunk))
 
-        if mode in ("temperature", "all"):
+        if mode in ("temperature", "all") and supports_temperature:
             for chunk_start, chunk_end in chunks:
                 chunk = await self.client.async_get_hourly_temperature(
                     chunk_start, chunk_end, use_cet=True, allow_stub=False

@@ -106,6 +106,41 @@ class SwedishEntityTests(unittest.IsolatedAsyncioTestCase):
 
 
 class SwedishCoordinatorTests(unittest.IsolatedAsyncioTestCase):
+    async def test_mixed_backfill_fetches_temperature_only_for_swedish_entries(self) -> None:
+        entries = {}
+        for account_type in (
+            const.ACCOUNT_TYPE_ELDISTRIBUTION,
+            const.ACCOUNT_TYPE_MIN_ENERGI,
+            const.ACCOUNT_TYPE_ONLINE_DE,
+        ):
+            entry = _entry(account_type)
+            entry.entry_id = account_type
+            entry.data.update(customer_id="test", password="test", subscription_key="test")
+            client = api.create_api_client(None, entry.data)
+            client.async_get_daily_consumption = AsyncMock(return_value=[])
+            client.async_get_hourly_consumption = AsyncMock(return_value=[])
+            client.async_get_hourly_temperature = AsyncMock(return_value=[])
+            coordinator = _coordinator(client, entry)
+            coordinator.async_request_refresh = AsyncMock()
+            entries[account_type] = {"coordinator": coordinator}
+
+        hass = SimpleNamespace(data={const.DOMAIN: entries})
+        day = date(2025, 1, 1)
+        for mode in ("temperature", "all"):
+            call = SimpleNamespace(data={"start_date": day, "end_date": day, "mode": mode})
+            await integration._async_handle_backfill_service(hass, call)
+
+        for account_type, runtime in entries.items():
+            coordinator = runtime["coordinator"]
+            client = coordinator.client
+            client.async_get_daily_consumption.assert_awaited_once()
+            client.async_get_hourly_consumption.assert_awaited_once()
+            if account_type == const.ACCOUNT_TYPE_ONLINE_DE:
+                client.async_get_hourly_temperature.assert_not_awaited()
+                coordinator.async_request_refresh.assert_awaited_once()
+            else:
+                self.assertEqual(client.async_get_hourly_temperature.await_count, 2)
+
     async def test_swedish_entries_download_every_update_without_meter_readings(self) -> None:
         for account_type, client_class, _expected in _SWEDISH_ACCOUNTS:
             with self.subTest(account_type=account_type):

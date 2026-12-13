@@ -279,6 +279,26 @@ class CoordinatorDataTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(data["latest_reading"], datetime(2026, 10, 25, 1, tzinfo=timezone.utc))
 
+    async def test_backfill_skips_only_chunks_without_a_load_profile(self) -> None:
+        point = api.ConsumptionPoint(date="2025-04-01", value_kwh=3.0)
+        client = SimpleNamespace(
+            supports_temperature=False,
+            async_get_daily_consumption=AsyncMock(
+                side_effect=[api.VattenfallNoLoadProfileError("no profile"), [point]]
+            ),
+            async_get_hourly_consumption=AsyncMock(
+                side_effect=api.VattenfallNoLoadProfileError("no profile")
+            ),
+        )
+        coordinator = _coordinator(client)
+        coordinator.async_request_refresh = AsyncMock()
+        coordinator._async_write_statistics = AsyncMock()
+
+        await coordinator.async_backfill_range(date(2025, 1, 1), date(2025, 4, 30))
+
+        coordinator._async_write_statistics.assert_awaited_once_with([point], [], [])
+        self.assertEqual(client.async_get_hourly_consumption.await_count, 2)
+
     async def test_backfill_refuses_stub_data(self) -> None:
         client = SimpleNamespace(
             async_get_daily_consumption=AsyncMock(return_value=[]),
