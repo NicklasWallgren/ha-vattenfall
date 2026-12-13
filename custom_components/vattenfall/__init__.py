@@ -15,6 +15,7 @@ from homeassistant.helpers import config_validation as cv
 from .api import VattenfallApiClient, create_api_client
 from .const import (
     ACCOUNT_TYPE_MIN_ENERGI,
+    ACCOUNT_TYPE_ONLINE_DE,
     CONF_ACCOUNT_TYPE,
     CONF_METERING_POINT_ID,
     DOMAIN,
@@ -66,7 +67,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         )
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
-    entry.async_on_unload(entry.add_update_listener(_async_options_updated))
+    # Only Online Service entries have options. Swedish entries already reload through
+    # reauth and reconfigure, so a listener there would reload them twice.
+    if entry.data.get(CONF_ACCOUNT_TYPE) == ACCOUNT_TYPE_ONLINE_DE:
+        entry.async_on_unload(entry.add_update_listener(_async_options_updated))
     return True
 
 
