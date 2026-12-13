@@ -3,14 +3,15 @@
 Custom integration for Home Assistant that retrieves electricity consumption from Vattenfall and exposes sensors for
 dashboards, Energy, and automations.
 
-> **Note:** This integration works with Vattenfall in Sweden only, either through Vattenfall Eldistribution (the grid
-> operator, `vattenfalleldistribution.se`) or Vattenfall Min energi (the electricity retailer, `vattenfall.se`). It is
+> **Note:** This integration works with Vattenfall in Sweden (Vattenfall Eldistribution, `vattenfalleldistribution.se`,
+> or Vattenfall Min energi, `vattenfall.se`) and in Germany (Vattenfall Online Service, `online.vattenfall.de`). It is
 > not compatible with Vattenfall in other countries.
 
 ## Features
 
 - Config flow setup from Home Assistant UI, with re-authentication and reconfigure support
-- Hourly data updates via coordinator
+- Hourly data updates via coordinator (Online Service Germany: a monthly download on a day you choose, plus a
+  `Download data now` button)
 - Consumption sensors:
   - Latest day consumption
   - Month-to-date consumption
@@ -20,6 +21,9 @@ dashboards, Energy, and automations.
   - Latest day peak hour
   - Latest consumption reading (timestamp of the newest data from Vattenfall)
   - Latest 15-minute consumption (Min energi only)
+  - Latest meter reading / Zählerstand, its date, consumption and daily average since the previous reading, daily
+    average and projected consumption over the last 12 months, consumption this year and an estimated current
+    reading (Online Service Germany only)
   - Latest outdoor temperature
   - Latest day average temperature
   - Latest day minimum temperature
@@ -132,9 +136,79 @@ series:
 Vattenfall publishes the data the day after, so the chart covers yesterday and today, and the sensor only contains
 days Vattenfall reports as complete.
 
+### Vattenfall Online Service (Germany)
+
+Use this for the German customer portal `online.vattenfall.de` (the page behind
+[online.vattenfall.de/zaehlerstand](https://online.vattenfall.de/zaehlerstand) is part of it). Enter the username
+(email address) and password you use to log in there, then pick the contract to add. If the account has several
+contracts, add the integration once per contract.
+
+The integration talks to the portal's own API (`davis.vattenfall.de`), so no subscription key is needed. It reads:
+
+- the consumption time series (`Lastgang`) behind the portal's consumption charts — hourly and daily sensors work
+  like for the Swedish services, and the backfill action works too;
+- the meter readings shown on the Zählerstand page, exposed as a `Latest meter reading` sensor (the meter's count in
+  kWh) with the full reading history in its `points` attribute.
+
+The reading history is also kept in Home Assistant's storage and merged with every fetch, so readings stay available
+even if the portal stops returning them. From it, the integration derives:
+
+- `Latest meter reading date`, with how the reading was taken (`reading_type`, `reading_reason`, `reading_status`);
+- `Consumption since previous reading` and `Daily average since previous reading`;
+- `Daily average last 12 months` and `Projected yearly consumption` (that average times 365);
+- `Consumption this year`, up to the latest reading, with the period around New Year split by days;
+- `Forecast since last reading` and `Forecast daily average`: the consumption from the last reading up to today, at
+  the average per day of the latest reading periods (3 by default, set in `Configure`), with one value per day in the
+  `points` attribute;
+- `Estimated current meter reading`: the latest reading plus that average for each day since.
+
+#### Contracts with only meter readings
+
+Vattenfall only has a consumption time series for meters that send it themselves (smart meters). For other meters, the
+portal only knows the readings entered on the Zählerstand page, so there is no `Lastgang` for the contract. The
+integration then does not create the daily and hourly consumption sensors (and removes them if an earlier version
+created them). It remembers this; if Vattenfall later has a consumption time series for the contract (a smart meter
+was installed), the entry reloads at that download and the sensors are added.
+
+For the Energy dashboard, the integration turns the readings into the statistic `Vattenfall Meter Reading Consumption`
+(`vattenfall:meter_reading_consumption_<contract>`): the consumption between two readings is spread evenly over the
+hours between their reading dates. Pick it as grid consumption in `Settings` -> `Dashboards` -> `Energy`. Monthly totals
+match your readings; daily and hourly values are averages. After the last reading, the statistic continues up to today
+with the forecast (the average per day of the latest reading periods), extended each day. When a new reading arrives,
+the whole statistic is recalculated from the readings, so the forecast days up to the new reading are replaced by the
+real consumption and the forecast starts again from the new reading.
+
+#### Download schedule
+
+The German portal only changes when a reading is entered, so Online Service entries download from Vattenfall once a
+month instead of every hour: on the download day (default the 2nd, the day after readings are usually entered), at the
+first hourly check after midnight (Europe/Berlin). Change the `Download day of the month` (1–31) in the entry's
+`Configure` dialog; months with fewer days use their last day. Setting up the entry downloads right away, as does the
+first start after upgrading from a version that did not yet store whether the contract has a `Lastgang`. The time of
+the last download is stored, so restarting Home Assistant does not download again before the next download day; in
+between, the sensors use the stored readings (and values that depend on today's date, such as the estimated current
+reading, keep moving). Consumption time series sensors, which smart meters have, are not stored and stay unavailable
+after a restart until the next download.
+
+To download right away, for example after entering a new reading, press the `Download data now` button on the device
+(or call `button.press` on it from an automation). `Last download` and `Next download` show the schedule. A failed
+download keeps the stored readings and is retried at the next hourly check.
+
+#### Electricity price
+
+Home Assistant cannot apply a fixed price to an external statistic. To track costs, open the entry's `Configure` dialog
+and enter your electricity price per kWh (e.g. `0.294` for 29.40 cent/kWh). The integration then also writes
+`Vattenfall Meter Reading Cost` (`vattenfall:meter_reading_cost_<contract>`) in your Home Assistant currency; pick it
+under "Use an entity tracking the total costs" for the grid consumption. The price applies to the whole history and
+does not include the monthly base fee.
+
+There are no outdoor temperature or grid fee sensors for Germany, and no 15-minute data. Note that Vattenfall may
+demand a captcha (`FriendlyCaptcha`) for logins from unfamiliar clients; if setup fails with a connection error,
+log in once in a browser at `online.vattenfall.de` and try again.
+
 ## Notes
 
-- The integration is configured to update consumption data every hour.
+- The integration is configured to update consumption data every hour (Online Service Germany: see Download schedule).
 - Vattenfall publishes data about once a day. "Latest day" sensors show the newest full day before today, named in their
   `latest_day` attribute.
 - Runtime dependency `httpx[http2]` is declared in `manifest.json` and installed by Home Assistant.
